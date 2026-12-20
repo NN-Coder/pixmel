@@ -54,11 +54,39 @@ class SettingsDialog(ctk.CTkToplevel):
         super().__init__(master)
         self._app = master
         self.title("Pixmel — Settings")
-        self.geometry("420x320")
+        self.geometry("460x400")
+        self.minsize(440, 380)
         self.resizable(False, False)
         self.configure(fg_color=BG_PANEL)
         self.transient(master)
         self.grab_set()
+
+        # Pack button row first at the bottom so it can never be clipped
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(side="bottom", fill="x", padx=20, pady=(6, 18))
+        ctk.CTkButton(
+            btn_row,
+            text="Reset All Defaults",
+            fg_color="#374151",
+            hover_color="#4b5563",
+            width=136,
+            command=self._reset_defaults,
+        ).pack(side="left")
+        ctk.CTkButton(
+            btn_row,
+            text="Apply",
+            fg_color=ACCENT_BLUE,
+            width=96,
+            command=self._apply,
+        ).pack(side="right")
+        ctk.CTkButton(
+            btn_row,
+            text="Cancel",
+            fg_color="#374151",
+            hover_color="#4b5563",
+            width=84,
+            command=self.destroy,
+        ).pack(side="right", padx=(0, 8))
 
         pad = {"padx": 20, "pady": (12, 4)}
 
@@ -138,27 +166,25 @@ class SettingsDialog(ctk.CTkToplevel):
         self.high_slider.set(self.canny_high_var.get())
         self.high_slider.pack(fill="x", padx=12, pady=(2, 12))
 
-        btn_row = ctk.CTkFrame(self, fg_color="transparent")
-        btn_row.pack(fill="x", padx=20, pady=(4, 16))
-        ctk.CTkButton(
-            btn_row,
-            text="Cancel",
-            fg_color="#374151",
-            hover_color="#4b5563",
-            width=100,
-            command=self.destroy,
-        ).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(
-            btn_row,
-            text="Apply",
-            fg_color=ACCENT_BLUE,
-            width=100,
-            command=self._apply,
-        ).pack(side="right")
-
         self._update_canny_enabled()
 
-    def _on_method_change(self, _value: str) -> None:
+    def _on_method_change(self, value: str) -> None:
+        if value == EDGE_METHOD_OPENCV and not is_opencv_available():
+            messagebox.showwarning(
+                "OpenCV Not Installed",
+                "OpenCV (opencv-python) is not installed in this environment.\n\n"
+                "Install it with:\n"
+                "  .venv/bin/pip install opencv-python\n\n"
+                "Then restart Pixmel to enable OpenCV Canny edge detection.\n"
+                "Keeping NumPy Sobel (Default) for now.",
+                parent=self,
+            )
+            self.edge_method_var.set(EDGE_METHOD_SOBEL)
+        else:
+            # Apply immediately so closing the dialog keeps the user's choice.
+            self._app.config.edge_method = self.edge_method_var.get()
+            self._app.refresh_edge_badge()
+            self._app.schedule_reconvert(delay_ms=10)
         self._update_canny_enabled()
 
     def _update_canny_enabled(self) -> None:
@@ -180,8 +206,35 @@ class SettingsDialog(ctk.CTkToplevel):
         self.canny_high_var.set(v)
         self.high_label.configure(text=f"OpenCV Canny High Threshold: {v}")
 
+    def _reset_defaults(self) -> None:
+        self._app.reset_to_defaults()
+        defaults = self._app.config
+        self.edge_method_var.set(defaults.edge_method)
+        self.canny_low_var.set(defaults.canny_low)
+        self.canny_high_var.set(defaults.canny_high)
+        self.low_slider.set(defaults.canny_low)
+        self.high_slider.set(defaults.canny_high)
+        self.low_label.configure(text=f"OpenCV Canny Low Threshold: {defaults.canny_low}")
+        self.high_label.configure(text=f"OpenCV Canny High Threshold: {defaults.canny_high}")
+        self._update_canny_enabled()
+
     def _apply(self) -> None:
-        self._app.config.edge_method = self.edge_method_var.get()
+        selected = self.edge_method_var.get()
+        if selected == EDGE_METHOD_OPENCV and not is_opencv_available():
+            messagebox.showwarning(
+                "OpenCV Not Installed",
+                "OpenCV (opencv-python) is not installed in this environment.\n\n"
+                "Install it with:\n"
+                "  .venv/bin/pip install opencv-python\n\n"
+                "Then restart Pixmel to enable OpenCV Canny edge detection.\n"
+                "Keeping NumPy Sobel (Default) for now.",
+                parent=self,
+            )
+            self.edge_method_var.set(EDGE_METHOD_SOBEL)
+            self._update_canny_enabled()
+            return
+
+        self._app.config.edge_method = selected
         self._app.config.canny_low = self.canny_low_var.get()
         self._app.config.canny_high = max(
             self.canny_low_var.get() + 1, self.canny_high_var.get()
@@ -287,6 +340,7 @@ class PixmelApp(ctk.CTk):
         sidebar.pack(side="right", fill="y", padx=(1, 0))
 
         self._build_sidebar(sidebar)
+        self._enable_mousewheel_scroll(sidebar)
 
         # Piano Roll canvas area
         canvas_container = ctk.CTkFrame(body, fg_color=BG_CANVAS, corner_radius=0)
@@ -439,7 +493,15 @@ class PixmelApp(ctk.CTk):
             command=lambda: self.audio.set_loop(bool(self.loop_switch.get())),
         )
         self.loop_switch.select()
-        self.loop_switch.pack(anchor="w", padx=14, pady=(2, 16))
+        self.loop_switch.pack(anchor="w", padx=14, pady=(2, 12))
+
+        ctk.CTkButton(
+            parent,
+            text="Reset to Defaults",
+            fg_color="#374151",
+            hover_color="#4b5563",
+            command=self.reset_to_defaults,
+        ).pack(fill="x", padx=14, pady=(6, 18))
 
     def _add_slider(
         self,
@@ -465,13 +527,152 @@ class PixmelApp(ctk.CTk):
         slider.pack(fill="x", padx=14, pady=(2, 4))
         return lbl, slider
 
-    def refresh_edge_badge(self) -> None:
-        short = (
-            "Engine: OpenCV Canny"
-            if self.config.edge_method == EDGE_METHOD_OPENCV
-            else "Engine: NumPy Sobel"
+    def reset_to_defaults(self) -> None:
+        """Reset all conversion, audio, and edge-detection settings to defaults."""
+        self.config = ConversionConfig()
+
+        # Sliders & labels
+        self.width_slider.set(self.config.grid_width)
+        self.width_label.configure(text=f"Grid Width: {self.config.grid_width}")
+
+        self.height_slider.set(self.config.grid_height)
+        self.height_label.configure(text=f"Grid Height: {self.config.grid_height}")
+
+        bpm_int = int(round(self.config.bpm))
+        self.bpm_slider.set(bpm_int)
+        self.bpm_label.configure(text=f"BPM: {bpm_int}")
+        self.audio.set_bpm(float(bpm_int))
+
+        self.base_note_slider.set(self.config.base_midi_note)
+        self.base_note_label.configure(
+            text=f"Base Note ({midi_note_name(self.config.base_midi_note)})"
         )
-        self.edge_badge.configure(text=short)
+
+        self.thresh_slider.set(self.config.threshold)
+        self.thresh_label.configure(text=f"Threshold: {self.config.threshold}")
+
+        # Dropdowns
+        self.scale_var.set(self.config.scale)
+        self.root_var.set(NOTE_NAMES[self.config.root_note])
+        self.waveform_var.set(WAVEFORM_PLUCK)
+        self.audio.set_waveform(WAVEFORM_PLUCK)
+
+        # Switches
+        def set_switch(switch: ctk.CTkSwitch, enabled: bool) -> None:
+            if enabled:
+                switch.select()
+            else:
+                switch.deselect()
+
+        set_switch(self.velocity_switch, self.config.use_velocity)
+        set_switch(self.edge_switch, self.config.edge_detection)
+        set_switch(self.merge_switch, self.config.merge_runs)
+        set_switch(self.color_switch, self.config.color_quantize)
+        set_switch(self.loop_switch, True)
+        self.audio.set_loop(True)
+
+        self.refresh_edge_badge()
+        if self._image is not None:
+            self.schedule_reconvert(delay_ms=10)
+        else:
+            self.status_label.configure(
+                text="Settings reset to defaults.", text_color=TEXT_MUTED
+            )
+
+    def _enable_mousewheel_scroll(self, scroll_frame: ctk.CTkScrollableFrame) -> None:
+        """Bind mouse-wheel and Tk 9+ macOS trackpad (<TouchpadScroll>) scrolling."""
+        canvas = getattr(scroll_frame, "_parent_canvas", None)
+        if canvas is None:
+            return
+
+        # Smooth pixel-level scrolling for macOS trackpad
+        try:
+            canvas.configure(yscrollincrement=1)
+        except Exception:
+            pass
+
+        def _pointer_in_sidebar() -> bool:
+            px, py = self.winfo_pointerxy()
+            sx = canvas.winfo_rootx()
+            sy = canvas.winfo_rooty()
+            sw = canvas.winfo_width()
+            sh = canvas.winfo_height()
+            return sx <= px <= sx + sw and sy <= py <= sy + sh
+
+        def _scroll_pixels(pixels: int) -> None:
+            if pixels == 0:
+                return
+            if canvas.yview() == (0.0, 1.0):
+                return
+            canvas.yview_scroll(pixels, "units")
+
+        def _on_mousewheel(event: tk.Event) -> None:
+            if not _pointer_in_sidebar():
+                return
+            delta = getattr(event, "delta", 0)
+            if delta == 0:
+                return
+            if abs(delta) >= 120:
+                _scroll_pixels(int(-delta / 120) * 28)
+            else:
+                _scroll_pixels(int(-delta * 10))
+
+        def _on_touchpad_scroll(event: tk.Event) -> None:
+            if not _pointer_in_sidebar():
+                return
+            raw_delta = getattr(event, "delta", 0)
+            if not raw_delta:
+                return
+            # Tk 9 packs signed 16-bit (dx, dy) into event.delta: high 16 = dx, low 16 = dy
+            dy = raw_delta & 0xFFFF
+            if dy & 0x8000:
+                dy -= 0x10000
+            if dy == 0:
+                return
+            _scroll_pixels(-dy)
+
+        def _on_linux_up(_event: tk.Event) -> None:
+            if _pointer_in_sidebar():
+                _scroll_pixels(-28)
+
+        def _on_linux_down(_event: tk.Event) -> None:
+            if _pointer_in_sidebar():
+                _scroll_pixels(28)
+
+        self.bind_all("<MouseWheel>", _on_mousewheel, add="+")
+        self.bind_all("<Button-4>", _on_linux_up, add="+")
+        self.bind_all("<Button-5>", _on_linux_down, add="+")
+        try:
+            self.bind_all("<TouchpadScroll>", _on_touchpad_scroll, add="+")
+        except tk.TclError:
+            # Older Tk (< 9.0) does not define <TouchpadScroll>.
+            pass
+
+    def _update_threshold_state(self) -> None:
+        using_canny = (
+            self.config.edge_detection
+            and self.config.edge_method == EDGE_METHOD_OPENCV
+            and is_opencv_available()
+        )
+        if using_canny:
+            self.thresh_slider.configure(state="disabled")
+            self.thresh_label.configure(
+                text="Threshold (use Settings for Canny)",
+                text_color=TEXT_MUTED,
+            )
+        else:
+            self.thresh_slider.configure(state="normal")
+            self.thresh_label.configure(
+                text=f"Threshold: {self.config.threshold}",
+                text_color=("gray10", "gray90"),
+            )
+
+    def refresh_edge_badge(self) -> None:
+        if self.config.edge_method == EDGE_METHOD_OPENCV and is_opencv_available():
+            self.edge_badge.configure(text="Engine: OpenCV Canny", text_color=ACCENT_GREEN)
+        else:
+            self.edge_badge.configure(text="Engine: NumPy Sobel", text_color=TEXT_MUTED)
+        self._update_threshold_state()
 
     def _set_int_config(
         self, field: str, value: float, label: ctk.CTkLabel, prefix: str
@@ -504,6 +705,7 @@ class PixmelApp(ctk.CTk):
         self.config.scale = self.scale_var.get()
         root_name = self.root_var.get()
         self.config.root_note = NOTE_NAMES.index(root_name) if root_name in NOTE_NAMES else 0
+        self._update_threshold_state()
         self.schedule_reconvert(delay_ms=30)
 
     def _on_open_settings(self) -> None:

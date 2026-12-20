@@ -38,8 +38,31 @@ pip install opencv-python
 
 ## Run
 
+Using the included launcher script (automatically uses `.venv`):
+
 ```bash
-python3 main.py
+./run.sh
+```
+
+Or run directly:
+
+```bash
+.venv/bin/python main.py
+```
+
+### One-Word Launch Alias (`pixmel`)
+
+To launch Pixmel with a single word from any directory, add an alias to your shell config (e.g., `~/.zshrc` on macOS):
+
+```bash
+echo 'alias pixmel="/path/to/pixmel/run.sh"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+Then run it from anywhere with:
+
+```bash
+pixmel
 ```
 
 ## Using Exported `.mid` Files in FL Studio
